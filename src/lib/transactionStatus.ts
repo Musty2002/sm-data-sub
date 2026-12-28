@@ -2,15 +2,23 @@
 export interface TransactionMetadata {
   error?: string;
   api_response?: {
-    status?: string;
-    Status?: string;
-    message?: string;
+    status?: string | boolean | number | null;
+    Status?: string | boolean | number | null;
+    message?: unknown;
     [key: string]: any;
   };
   [key: string]: any;
 }
 
 export type EffectiveStatus = 'completed' | 'pending' | 'failed';
+
+// Provider responses use text, boolean and numeric status codes.
+// Ignore structured values rather than calling string methods on them.
+function responseText(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number'
+    ? String(value).toLowerCase()
+    : '';
+}
 
 /**
  * Determines the real transaction status by checking metadata for API response details
@@ -28,7 +36,7 @@ export function getEffectiveTransactionStatus(
   // Check API response for actual status
   const apiResponse = metadata?.api_response;
   if (apiResponse) {
-    const apiStatus = (apiResponse.status || apiResponse.Status || '').toLowerCase();
+    const apiStatus = responseText(apiResponse.status) || responseText(apiResponse.Status);
     
     // iSquare specific: if there's a new_balance field, the transaction was processed
     if (apiResponse.new_balance !== undefined) {
@@ -67,9 +75,10 @@ export function getEffectiveTransactionStatus(
     }
     
     // Check for error messages
-    if (apiResponse.message?.toLowerCase().includes('error') ||
-        apiResponse.message?.toLowerCase().includes('failed') ||
-        apiResponse.message?.toLowerCase().includes('insufficient')) {
+    const apiMessage = responseText(apiResponse.message);
+    if (apiMessage.includes('error') ||
+        apiMessage.includes('failed') ||
+        apiMessage.includes('insufficient')) {
       return 'failed';
     }
     
