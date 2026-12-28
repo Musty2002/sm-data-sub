@@ -1,4 +1,7 @@
 import { useState, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
+import { fetchAdminRelatedRows } from '@/lib/adminBalances';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -69,9 +72,19 @@ interface LoginSession {
 }
 
 export default function UsersManagement() {
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const searchQuery = searchParams.get('search') || '';
+  const page = Math.max(1, Number(searchParams.get('page')) || 1);
+  const pageSize = 50;
+  const setSearchQuery = (value: string) => setSearchParams(previous => {
+    previous.set('search', value);
+    previous.delete('page');
+    return previous;
+  });
+  const setPage = (value: number) => setSearchParams(previous => {
+    previous.set('page', String(value));
+    return previous;
+  });
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [fundDialogOpen, setFundDialogOpen] = useState(false);
   const [fundAmount, setFundAmount] = useState('');
@@ -92,16 +105,30 @@ export default function UsersManagement() {
   const [phoneDialogOpen, setPhoneDialogOpen] = useState(false);
   const [newPhone, setNewPhone] = useState('');
 
-  useEffect(() => {
-    fetchUsers();
-  }, []);
-
-  const fetchUsers = async () => {
-    try {
-      const [{ data: profiles }, { data: wallets }, { data: roles }] = await Promise.all([
-        supabase.from('profiles').select('*, is_blocked, blocked_reason, blocked_at').order('created_at', { ascending: false }),
-        supabase.from('wallets').select('user_id, balance'),
-        supabase.from('user_roles').select('user_id, role')
+  const { data: userPage, isLoading: loading, error: loadError, refetch: fetchUsers } = useQuery({
+    queryKey: ['admin-users', page, searchQuery],
+    queryFn: async () => {
+      const profiles: any[] = [];
+      let total = 0;
+      let offset = (page - 1) * pageSize;
+      while (profiles.length < pageSize) {
+        let query = supabase.from('profiles').select('*', { count: 'exact' })
+          .neq('email', 'mustaphashehuyana@gmail.com')
+          .order('created_at', { ascending: false }).order('id');
+        const term = searchQuery.replace(/[%,()"\\]/g, ' ').trim();
+        if (term) query = query.or(`full_name.ilike.%${term}%,email.ilike.%${term}%,phone.ilike.%${term}%,account_number.ilike.%${term}%`);
+        const { data, error, count } = await query.range(offset, offset + pageSize - profiles.length - 1);
+        if (error) throw error;
+        total = count || 0;
+        if (!data?.length) break;
+        profiles.push(...data);
+        offset += data.length;
+        if (offset >= total) break;
+      }
+      const ids = profiles.map(p => p.user_id);
+      const [wallets, roles] = await Promise.all([
+        fetchAdminRelatedRows('wallets', 'id, user_id, balance', ids),
+        fetchAdminRelatedRows('user_roles', 'id, user_id, role', ids),
       ]);
 
       const walletMap = new Map(wallets?.map(w => [w.user_id, { balance: Number(w.balance) }]) || []);
@@ -119,14 +146,16 @@ export default function UsersManagement() {
           roles: rolesMap.get(user.user_id) || []
         })) || [];
       
-      setUsers(formattedUsers as User[]);
-    } catch (error) {
-      console.error('Error fetching users:', error);
-      toast.error('Failed to fetch users');
-    } finally {
-      setLoading(false);
+      return { users: formattedUsers as User[], total };
+    },
+  });
+  const users = userPage?.users || [];
+  useEffect(() => {
+    if (selectedUser) {
+      const refreshed = users.find(user => user.user_id === selectedUser.user_id);
+      if (refreshed) setSelectedUser(refreshed);
     }
-  };
+  }, [userPage]);
 
   const fetchLoginSessions = async (userId: string) => {
     setSessionsLoading(true);
@@ -150,11 +179,15 @@ export default function UsersManagement() {
 
   const handleFundWallet = async () => {
     if (!selectedUser || !fundAmount) return;
+    if (!selectedUser.wallet) {
+      toast.error('Wallet balance is unavailable. Reload before adjusting this wallet.');
+      return;
+    }
     setProcessing(true);
 
     try {
       const amount = parseFloat(fundAmount);
-      const currentBalance = selectedUser.wallet?.balance || 0;
+      const currentBalance = selectedUser.wallet.balance;
       const newBalance = fundType === 'credit' 
         ? currentBalance + amount 
         : currentBalance - amount;
@@ -298,12 +331,7 @@ export default function UsersManagement() {
     }
   };
 
-  const filteredUsers = users.filter(user => 
-    user.full_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    user.email?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    user.phone?.includes(searchQuery) ||
-    user.account_number?.includes(searchQuery)
-  );
+  const filteredUsers = users;
 
   if (loading) {
     return (
@@ -315,6 +343,10 @@ export default function UsersManagement() {
 
   return (
     <div className="space-y-6">
+      {loadError && <div role="alert" className="text-destructive">
+        Could not load users and wallet balances. Please retry.
+        <Button variant="outline" onClick={() => fetchUsers()}>Retry</Button>
+      </div>}
       <div>
         <h1 className="text-2xl font-bold text-gray-900">Users Management</h1>
         <p className="text-gray-500">Manage all registered users</p>
@@ -323,7 +355,7 @@ export default function UsersManagement() {
       <Card>
         <CardHeader>
           <div className="flex flex-col sm:flex-row justify-between gap-4">
-            <CardTitle>All Users ({users.length})</CardTitle>
+            <CardTitle>All Users ({userPage?.total || 0})</CardTitle>
             <div className="relative w-full sm:w-72">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
               <Input
@@ -375,7 +407,7 @@ export default function UsersManagement() {
                       </TableCell>
                       <TableCell className="font-mono">{user.account_number}</TableCell>
                       <TableCell className="font-medium">
-                        ₦{(user.wallet?.balance || 0).toLocaleString()}
+                        {user.wallet ? `₦${user.wallet.balance.toLocaleString()}` : 'Unavailable'}
                       </TableCell>
                       <TableCell>
                         {user.is_blocked ? (
@@ -473,6 +505,11 @@ export default function UsersManagement() {
               </TableBody>
             </Table>
           </div>
+          <div className="flex items-center justify-between gap-3 mt-4">
+            <Button variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</Button>
+            <span>Page {page} of {Math.max(1, Math.ceil((userPage?.total || 0) / pageSize))}</span>
+            <Button variant="outline" disabled={page * pageSize >= (userPage?.total || 0)} onClick={() => setPage(page + 1)}>Next</Button>
+          </div>
         </CardContent>
       </Card>
 
@@ -490,7 +527,7 @@ export default function UsersManagement() {
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label>Current Balance</Label>
-              <p className="text-2xl font-bold">₦{(selectedUser?.wallet?.balance || 0).toLocaleString()}</p>
+              <p className="text-2xl font-bold">{selectedUser?.wallet ? `₦${selectedUser.wallet.balance.toLocaleString()}` : 'Unavailable'}</p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="amount">Amount (₦)</Label>

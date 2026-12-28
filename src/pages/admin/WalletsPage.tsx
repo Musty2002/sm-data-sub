@@ -17,6 +17,7 @@ import {
   TrendingUp
 } from 'lucide-react';
 import { format } from 'date-fns';
+import { fetchAdminRelatedRows } from '@/lib/adminBalances';
 
 interface WalletWithUser {
   id: string;
@@ -42,10 +43,9 @@ export default function WalletsPage() {
 
   const fetchWallets = async () => {
     try {
-      const [{ data: wallets }, { data: profiles }] = await Promise.all([
-        supabase.from('wallets').select('*').order('balance', { ascending: false }),
-        supabase.from('profiles').select('user_id, full_name, email, account_number')
-      ]);
+      const { data: wallets, error } = await supabase.from('wallets').select('*').order('balance', { ascending: false });
+      if (error) throw error;
+      const profiles = await fetchAdminRelatedRows('profiles', 'id, user_id, full_name, email, account_number', (wallets || []).map(w => w.user_id));
 
       const profileMap = new Map(profiles?.map(p => [p.user_id, p]) || []);
       const walletsData = wallets?.map(w => ({
